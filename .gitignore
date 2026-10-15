@@ -1,2 +1,2 @@
-node_modules
-node_modules/.bin/yaml.ps1
+/node_modules
+!/src
