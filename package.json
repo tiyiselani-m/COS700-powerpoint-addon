@@ -26,6 +26,7 @@
     "watch": "webpack --mode development --watch"
   },
   "dependencies": {
+    "@google/genai": "^2.17.1",
     "core-js": "^3.36.0",
     "regenerator-runtime": "^0.14.1"
   },
