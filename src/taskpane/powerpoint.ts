@@ -1,350 +1,353 @@
+/* PowerPoint Accessibility Assistant
+ * Uses the PowerPoint JavaScript API and a task-pane UI.
+ * API keys are entered by the user for the current session only; never hard-code keys.
+ *
+ * Production security: direct browser-to-provider calls expose keys to the running add-in
+ * and provider network. For a managed deployment, replace providerRequest() with your own
+ * authenticated HTTPS backend and keep provider secrets on the server.
+ */
+
 /* global Office, PowerPoint */
 
-const GEMINI_MODEL = "gemini-2.5-flash";
+type Provider = "gemini" | "openai";
+type ImageDecision = {
+  decorative: boolean;
+  altText: string;
+  reason?: string;
+};
+type RunOptions = {
+  provider: Provider;
+  apiKey: string;
+  model: string;
+  overwrite: boolean;
+  skipExisting: boolean;
+  skipDecorative: boolean;
+  dryRun: boolean;
+};
 
-const GEMINI_API_KEY = "AQ.Ab8RN6LHIFAEbEwm5tBuLoVowipQIt5PLj7SP3Pon6btMb";
+const DEFAULT_MODELS: Record<Provider, string> = {
+  gemini: "gemini-2.5-flash",
+  openai: "gpt-4o-mini",
+};
 
+let isRunning = false;
+let cancelRequested = false;
 
-
-/**
- * Main function.
- *
- * Goes through:
- * Presentation
- *   → Slide 1
- *      → Image 1
- *      → Image 2
- *   → Slide 2
- *      → Image 1
- *      → ...
- */
-export async function generateAltTextForPresentation(): Promise<void> {
-
-  const statusElement = document.getElementById("status");
-
-  try {
-
-    updateStatus(
-      statusElement,
-      "Starting presentation scan..."
+Office.onReady()
+  .then(() => {
+    initializeTaskPane();
+  })
+  .catch((error: unknown) => {
+    console.error("Office.js initialization failed:", error);
+    setStatus(
+      "Unable to initialize PowerPoint. Check that Office.js loaded correctly, then reload the add-in."
     );
+  });
 
-    let totalSlides = 0;
-    let totalImages = 0;
-    let processedImages = 0;
-    let failedImages = 0;
+function initializeTaskPane(): void {
+  byId("runButton")?.addEventListener(
+    "click",
+    () => void runFromUi()
+  );
 
+  byId("cancelButton")?.addEventListener("click", () => {
+    cancelRequested = true;
+    setStatus("Stopping after the current image...");
+  });
+
+  byId("provider")?.addEventListener(
+    "change",
+    updateProviderUi
+  );
+
+  byId("apiKey")?.addEventListener(
+    "input",
+    updateKeyStatus
+  );
+
+  byId("showKey")?.addEventListener("change", () => {
+    const input = byId<HTMLInputElement>("apiKey");
+    const check = byId<HTMLInputElement>("showKey");
+
+    if (input && check) {
+      input.type = check.checked ? "text" : "password";
+    }
+  });
+
+  updateProviderUi();
+  updateKeyStatus();
+
+  setStatus(
+    "Ready. Choose your options, then select Generate alt text."
+  );
+}
+
+function byId<T extends HTMLElement = HTMLElement>(id: string): T | null {
+  return document.getElementById(id) as T | null;
+}
+
+function updateProviderUi(): void {
+  const provider = (byId<HTMLSelectElement>("provider")?.value || "gemini") as Provider;
+  const model = byId<HTMLInputElement>("model");
+  if (model && (!model.value || Object.values(DEFAULT_MODELS).includes(model.value))) {
+    model.value = DEFAULT_MODELS[provider];
+  }
+  const help = byId("providerHelp");
+  if (help) help.textContent = provider === "gemini"
+    ? "Google Gemini API. The default model is gemini-2.5-flash."
+    : "OpenAI API. The default model is gpt-4o-mini.";
+  updateKeyStatus();
+}
+
+function updateKeyStatus(): void {
+  const key = byId<HTMLInputElement>("apiKey")?.value.trim() || "";
+  const el = byId("keyStatus");
+  if (el) el.textContent = key ? "API key entered for this session" : "API key required";
+}
+
+async function runFromUi(): Promise<void> {
+  if (isRunning) return;
+  const provider = (byId<HTMLSelectElement>("provider")?.value || "gemini") as Provider;
+  const apiKey = byId<HTMLInputElement>("apiKey")?.value.trim() || "";
+  const model = byId<HTMLInputElement>("model")?.value.trim() || DEFAULT_MODELS[provider];
+
+  if (!apiKey) {
+    setStatus("Enter an API key to continue. The key is not saved by this add-in.");
+    byId<HTMLInputElement>("apiKey")?.focus();
+    return;
+  }
+  if (!model) {
+    setStatus("Enter a model name.");
+    return;
+  }
+
+  const options: RunOptions = {
+    provider, apiKey, model,
+    overwrite: checked("overwrite"),
+    skipExisting: checked("skipExisting"),
+    skipDecorative: checked("skipDecorative"),
+    dryRun: checked("previewOnly"),
+  };
+
+  isRunning = true;
+  cancelRequested = false;
+  setBusy(true);
+  const counts = { slides: 0, images: 0, generated: 0, skippedExisting: 0, skippedDecorative: 0, failed: 0, previewed: 0 };
+  try {
     await PowerPoint.run(async (context) => {
-
-      // Get all slides
       const slides = context.presentation.slides;
-
       slides.load("items");
-
       await context.sync();
+      counts.slides = slides.items.length;
+      setProgress(0, counts.slides, "Scanning presentation…");
 
-      totalSlides = slides.items.length;
-
-      updateStatus(
-        statusElement,
-        `Found ${totalSlides} slide(s).`
-      );
-
-      /*
-       * Go through every slide.
-       */
-      for (
-        let slideIndex = 0;
-        slideIndex < slides.items.length;
-        slideIndex++
-      ) {
-
-        const slide = slides.items[slideIndex];
-
-        // Get all shapes on this slide
+      for (let s = 0; s < slides.items.length; s++) {
+        if (cancelRequested) break;
+        const slide = slides.items[s];
         const shapes = slide.shapes;
-
-        shapes.load("items/type,name,id");
-
+        shapes.load("items/type,name,id,altTextDescription,altTextTitle,width,height");
         await context.sync();
 
-        /*
-         * Find image shapes.
-         */
-        const imageShapes = shapes.items.filter(
-          (shape) =>
-            shape.type === PowerPoint.ShapeType.image
-        );
+        const images = shapes.items.filter(shape => shape.type === PowerPoint.ShapeType.image);
+        for (let i = 0; i < images.length; i++) {
+          if (cancelRequested) break;
+          const image = images[i];
+          counts.images++;
+          const label = `Slide ${s + 1}/${counts.slides} · image ${i + 1}/${images.length}`;
+          setProgress(s + 1, counts.slides, `${label}: checking image…`);
 
-        totalImages += imageShapes.length;
+          const currentAlt = safeString(image.altTextDescription).trim();
+          if (options.skipExisting && currentAlt && !options.overwrite) {
+            counts.skippedExisting++;
+            addLog(`${label}: skipped — alt text already exists.`);
+            continue;
+          }
 
-        updateStatus(
-          statusElement,
-          `Slide ${slideIndex + 1}/${totalSlides}: ` +
-          `${imageShapes.length} image(s) found.`
-        );
-
-        /*
-         * Process every image on the slide.
-         */
-        for (
-          let imageIndex = 0;
-          imageIndex < imageShapes.length;
-          imageIndex++
-        ) {
-
-          const image = imageShapes[imageIndex];
+          // Fast, conservative local heuristics. The model also classifies the image,
+          // because decorative status cannot reliably be determined from shape metadata alone.
+          if (options.skipDecorative && looksDecorativeByMetadata(image)) {
+            counts.skippedDecorative++;
+            addLog(`${label}: skipped — likely decorative based on its name or size.`);
+            continue;
+          }
 
           try {
-
-            updateStatus(
-              statusElement,
-              `Slide ${slideIndex + 1}/${totalSlides} - ` +
-              `Processing image ${imageIndex + 1}/${imageShapes.length}...`
-            );
-
-            /*
-             * Get image as Base64.
-             *
-             * PowerPoint renders the shape as a PNG.
-             */
-            const imageResult =
-              image.getImageAsBase64({
-                format:
-                  PowerPoint.ShapeGetImageFormatType.png
-              });
-
+            const imageResult = image.getImageAsBase64({ format: PowerPoint.ShapeGetImageFormatType.png });
             await context.sync();
+            const dataUrl = safeString(imageResult.value);
+            const base64 = dataUrl.includes(",") ? dataUrl.split(",").pop()! : dataUrl;
+            if (!base64) throw new Error("PowerPoint did not return image data.");
 
-            const base64Image = imageResult.value;
+            const decision = await describeImage(options, base64);
+            if (options.skipDecorative && decision.decorative) {
+              counts.skippedDecorative++;
+              addLog(`${label}: skipped — AI classified it as decorative${decision.reason ? ` (${decision.reason})` : ""}.`);
+              continue;
+            }
+            if (!decision.altText.trim()) throw new Error("The API returned empty alternative text.");
 
-            /*
-             * Send image to Gemini.
-             */
-            const altText =
-              await generateAltTextWithGemini(
-                base64Image
-              );
+            if (options.dryRun) {
+              counts.previewed++;
+              addLog(`${label}: preview — ${decision.altText}`);
+              continue;
+            }
 
-            /*
-             * Write generated alternative text
-             * back to the PowerPoint image.
-             */
-            image.altTextDescription = altText;
-
-            /*
-             * Optional title.
-             */
-            image.altTextTitle =
-              `Slide ${slideIndex + 1} Image ${imageIndex + 1}`;
-
+            image.altTextDescription = decision.altText.trim();
+            image.altTextTitle = `Slide ${s + 1} image ${i + 1}`;
             await context.sync();
-
-            processedImages++;
-
-            updateStatus(
-              statusElement,
-              `Processed ${processedImages} image(s)...`
-            );
-
-          } catch (error) {
-
-            failedImages++;
-
-            console.error(
-              `Failed to process image ${imageIndex + 1} ` +
-              `on slide ${slideIndex + 1}`,
-              error
-            );
-
-            updateStatus(
-              statusElement,
-              `Error on slide ${slideIndex + 1}, ` +
-              `image ${imageIndex + 1}. Continuing...`
-            );
+            counts.generated++;
+            addLog(`${label}: alt text added.`);
+          } catch (err) {
+            counts.failed++;
+            addLog(`${label}: failed — ${friendlyError(err)}`);
           }
         }
       }
     });
 
-    updateStatus(
-      statusElement,
-      `Finished! ${processedImages} of ${totalImages} ` +
-      `image(s) processed. ` +
-      `${failedImages} failed.`
-    );
-
-  } catch (error) {
-
-    console.error(error);
-
-    updateStatus(
-      statusElement,
-      `Error: ${getErrorMessage(error)}`
-    );
+    const stopped = cancelRequested ? " Stopped at your request." : "";
+    setStatus(`Complete.${stopped} Slides: ${counts.slides}; images checked: ${counts.images}; updated: ${counts.generated}; previewed: ${counts.previewed}; skipped (existing): ${counts.skippedExisting}; skipped (decorative): ${counts.skippedDecorative}; failed: ${counts.failed}.`);
+  } catch (err) {
+    setStatus(`Could not process the presentation: ${friendlyError(err)}`);
+  } finally {
+    isRunning = false;
+    setBusy(false);
   }
 }
 
+function checked(id: string): boolean {
+  return byId<HTMLInputElement>(id)?.checked ?? false;
+}
+function safeString(value: unknown): string {
+  return typeof value === "string" ? value : "";
+}
 
-/**
- * Sends an image to Google Gemini
- * and asks Gemini to generate alternative text.
- */
-async function generateAltTextWithGemini(
-  base64Image: string
-): Promise<string> {
+function looksDecorativeByMetadata(shape: PowerPoint.Shape): boolean {
+  const name = safeString(shape.name).toLowerCase();
+  const decorativeWords = /\b(decor|decoration|ornament|divider|separator|background|border|accent|flourish|confetti|texture|pattern|shape decoration)\b/;
+  if (decorativeWords.test(name)) return true;
 
-  if (
-    !GEMINI_API_KEY ||
-    GEMINI_API_KEY === "AQ.Ab8RN6LHIFAEbEwm5tBuLoVowipQIt5PLj7SP3Pon6btMb_qCA"
-  ) {
-    throw new Error(
-      "Gemini API key has not been configured."
-    );
+  // Extremely thin/small images are often dividers or decorative marks. This is only
+  // a heuristic; do not skip based on size alone when it looks like meaningful content.
+  const width = Number(shape.width);
+  const height = Number(shape.height);
+  if (Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0) {
+    const ratio = Math.max(width / height, height / width);
+    if (ratio > 35 && Math.min(width, height) < 8) return true;
+    if (width < 12 && height < 12) return true;
   }
+  return false;
+}
 
-  const url =
-    `https://generativelanguage.googleapis.com/v1beta/models/` +
-    `${GEMINI_MODEL}:generateContent?key=${GEMINI_API_KEY}`;
+async function describeImage(options: RunOptions, base64Image: string): Promise<ImageDecision> {
+  const prompt = `You are an accessibility specialist for educational PowerPoint presentations.
+Inspect the image and return ONLY valid JSON with keys:
+{"decorative": boolean, "altText": string, "reason": string}
+Rules:
+- Set decorative=true ONLY when the image conveys no meaningful information and is purely visual decoration (for example, a decorative flourish, background texture, or ornamental divider).
+- Logos, screenshots, photographs, charts, diagrams, equations, tables, maps, icons with meaning, and images containing instructional text are NOT decorative.
+- If uncertain, use decorative=false.
+- For decorative=true, altText must be an empty string.
+- For meaningful images, write concise, useful alt text for a screen-reader user. Explain the main message and important relationships in charts/diagrams. Include important embedded text only when useful. Do not begin with "Image of" or "Picture of". Do not invent details.
+- Keep altText typically within 1–3 sentences, longer only when needed to explain a complex diagram.`;
 
-  const prompt = `
-You are an accessibility assistant helping make
-PowerPoint presentations accessible to visually
-impaired students.
+  const raw = await providerRequest(options, prompt, base64Image);
+  const json = extractJson(raw);
+  const decorative = json.decorative === true;
+  const altText = typeof json.altText === "string" ? json.altText.trim() : "";
+  const reason = typeof json.reason === "string" ? json.reason.trim() : "";
+  return { decorative, altText: decorative ? "" : altText, reason };
+}
 
-Analyze the provided image and generate meaningful
-alternative text.
-
-Requirements:
-
-1. Describe the main visual information.
-2. Focus on information that is important for
-   understanding the presentation.
-3. If the image contains a chart, diagram, graph,
-   table, or process, describe its important meaning
-   and relationships.
-4. If important text appears inside the image,
-   include that text where appropriate.
-5. Do not say "Image of" or "Picture of".
-6. Do not describe unnecessary decorative details.
-7. Keep the description concise but informative.
-8. Return ONLY the alternative text.
-`;
-
-  const requestBody = {
-
-    contents: [
-      {
-        parts: [
-
-          {
-            text: prompt
-          },
-
-          {
-            inline_data: {
-              mime_type: "image/png",
-              data: base64Image
-            }
-          }
-
-        ]
-      }
-    ],
-
-    generationConfig: {
-      temperature: 0.2,
-      maxOutputTokens: 500
-    }
-  };
-
-  const response = await fetch(
-    url,
-    {
+async function providerRequest(options: RunOptions, prompt: string, base64Image: string): Promise<string> {
+  if (options.provider === "gemini") {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(options.model)}:generateContent`;
+    const response = await fetch(url, {
       method: "POST",
-
-      headers: {
-        "Content-Type": "application/json"
-      },
-
-      body: JSON.stringify(requestBody)
-    }
-  );
-
-  if (!response.ok) {
-
-    const errorText =
-      await response.text();
-
-    throw new Error(
-      `Gemini API error ${response.status}: ${errorText}`
-    );
+      headers: { "Content-Type": "application/json", "x-goog-api-key": options.apiKey },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: prompt }, { inline_data: { mime_type: "image/png", data: base64Image } }] }],
+        generationConfig: { temperature: 0.1, maxOutputTokens: 700, responseMimeType: "application/json" },
+      }),
+    });
+    const payload = await readJsonResponse(response);
+    const text = payload?.candidates?.[0]?.content?.parts?.map((p: { text?: string }) => p.text || "").join("").trim();
+    if (!text) throw new Error("Gemini returned no text. Check the model, key, and API access.");
+    return text;
   }
 
-  const result = await response.json();
-
-  /*
-   * Make sure Gemini returned content.
-   */
-  if (
-    !result.candidates ||
-    result.candidates.length === 0
-  ) {
-    throw new Error(
-      "Gemini returned no candidates."
-    );
-  }
-
-  const parts =
-    result.candidates[0]?.content?.parts;
-
-  if (!parts || parts.length === 0) {
-    throw new Error(
-      "Gemini returned no text."
-    );
-  }
-
-  const text = parts
-    .map((part: any) => part.text || "")
-    .join("")
-    .trim();
-
-  if (!text) {
-    throw new Error(
-      "Gemini returned an empty alternative text."
-    );
-  }
-
+  const response = await fetch("https://api.openai.com/v1/chat/completions", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "Authorization": `Bearer ${options.apiKey}` },
+    body: JSON.stringify({
+      model: options.model,
+      temperature: 0.1,
+      max_tokens: 700,
+      response_format: { type: "json_object" },
+      messages: [{
+        role: "user",
+        content: [
+          { type: "text", text: prompt },
+          { type: "image_url", image_url: { url: `data:image/png;base64,${base64Image}`, detail: "high" } },
+        ],
+      }],
+    }),
+  });
+  const payload = await readJsonResponse(response);
+  const text = payload?.choices?.[0]?.message?.content?.trim();
+  if (!text) throw new Error("OpenAI returned no text. Check the model, key, and API access.");
   return text;
 }
 
-
-/**
- * Update task pane status.
- */
-function updateStatus(
-  element: HTMLElement | null,
-  message: string
-): void {
-
-  if (element) {
-    element.textContent = message;
+async function readJsonResponse(response: Response): Promise<any> {
+  const body = await response.text();
+  let payload: any;
+  try { payload = body ? JSON.parse(body) : {}; } catch { payload = {}; }
+  if (!response.ok) {
+    const providerMessage = payload?.error?.message || payload?.message || `HTTP ${response.status}`;
+    // Do not include request headers or API keys in errors/logs.
+    throw new Error(`${response.status}: ${String(providerMessage).slice(0, 240)}`);
   }
-
-  console.log(message);
+  return payload;
 }
 
-
-/**
- * Convert unknown errors into readable messages.
- */
-function getErrorMessage(
-  error: unknown
-): string {
-
-  if (error instanceof Error) {
-    return error.message;
+function extractJson(raw: string): any {
+  const cleaned = raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+  try { return JSON.parse(cleaned); } catch {
+    const start = cleaned.indexOf("{");
+    const end = cleaned.lastIndexOf("}");
+    if (start >= 0 && end > start) return JSON.parse(cleaned.slice(start, end + 1));
+    throw new Error("The AI response was not valid JSON. Try again or change the model.");
   }
+}
 
+function setBusy(busy: boolean): void {
+  const run = byId<HTMLButtonElement>("runButton");
+  const cancel = byId<HTMLButtonElement>("cancelButton");
+  if (run) run.disabled = busy;
+  if (cancel) cancel.disabled = !busy;
+}
+function setStatus(message: string): void {
+  const el = byId("status");
+  if (el) el.textContent = message;
+  addLog(message);
+}
+function setProgress(current: number, total: number, message: string): void {
+  const bar = byId<HTMLProgressElement>("progress");
+  if (bar) { bar.max = Math.max(total, 1); bar.value = Math.min(current, total); }
+  const label = byId("progressLabel");
+  if (label) label.textContent = message;
+}
+function addLog(message: string): void {
+  const log = byId("log");
+  if (!log) return;
+  const row = document.createElement("div");
+  row.className = "log-entry";
+  row.textContent = `${new Date().toLocaleTimeString()}  ${message}`;
+  log.prepend(row);
+  while (log.childElementCount > 100) log.lastElementChild?.remove();
+}
+function friendlyError(error: unknown): string {
+  if (error instanceof Error) return error.message;
   return String(error);
 }

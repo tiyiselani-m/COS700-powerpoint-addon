@@ -1,55 +1,85 @@
-<!-- Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the MIT License. -->
-<!-- This file shows how to design a first-run page that provides a welcome screen to the user about the features of the add-in. -->
-
-<!DOCTYPE html>
-<html>
+<!doctype html>
+<html lang="en">
 
 <head>
     <meta charset="UTF-8" />
     <meta http-equiv="X-UA-Compatible" content="IE=Edge" />
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Contoso Task Pane Add-in</title>
-
-    <!-- Office JavaScript API -->
-    <script type="text/javascript" src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
-
-    <!-- For more information on Fluent UI, visit https://developer.microsoft.com/fluentui#/. -->
-    <link rel="stylesheet" href="https://res-1.cdn.office.net/files/fabric-cdn-prod_20230815.002/office-ui-fabric-core/11.1.0/css/fabric.min.css"/>
-
-    <!-- Template styles -->
-    <link href="taskpane.css" rel="stylesheet" type="text/css" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>PowerPoint Accessibility Assistant</title>
+    <link rel="stylesheet" href="taskpane.css" />
+    <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
+     <script src="taskpane.js"></script>
 </head>
 
-<body class="ms-font-m ms-welcome ms-Fabric">
-    <header class="ms-welcome__header ms-bgColor-neutralLighter">
-        <img width="90" height="90" src="../../assets/logo-filled.png" alt="Contoso" title="Contoso" />
-        <h1 class="ms-font-su">Welcome</h1>
-    </header>
-    <section id="sideload-msg" class="ms-welcome__main">
-        <h2 class="ms-font-xl">Please <a target="_blank" href="https://learn.microsoft.com/office/dev/add-ins/testing/test-debug-office-add-ins#sideload-an-office-add-in-for-testing">sideload</a> your add-in to see app body.</h2>
-    </section>
-    <main id="app-body" class="ms-welcome__main" style="display: none;">
-        <h2 class="ms-font-xl"> Discover what Office Add-ins can do for you today! </h2>
-        <ul class="ms-List ms-welcome__features">
-            <li class="ms-ListItem">
-                <i class="ms-Icon ms-Icon--Ribbon ms-font-xl"></i>
-                <span class="ms-font-m">Achieve more with Office integration</span>
-            </li>
-            <li class="ms-ListItem">
-                <i class="ms-Icon ms-Icon--Unlock ms-font-xl"></i>
-                <span class="ms-font-m">Unlock features and functionality</span>
-            </li>
-            <li class="ms-ListItem">
-                <i class="ms-Icon ms-Icon--Design ms-font-xl"></i>
-                <span class="ms-font-m">Create and visualize like a pro</span>
-            </li>
-        </ul>
-        <p class="ms-font-l">Modify the source files, then click <b>Run</b>.</p>
-        <div role="button" id="run" class="ms-welcome__action ms-Button ms-Button--hero ms-font-xl">
-            <span class="ms-Button-label">Run</span>
-        </div>
-        <p><label id="item-subject"></label></p>
+<body>
+    <main class="app">
+        <header class="hero">
+            <div class="brand-mark" aria-hidden="true">A</div>
+            <div>
+                <p class="eyebrow">POWERPOINT ADD-IN</p>
+                <h1>Accessibility Assistant</h1>
+                <p class="subtitle">Create useful alt text and skip decorative images.</p>
+            </div>
+        </header>
+
+        <section class="panel">
+            <h2>1. Choose your AI provider</h2>
+            <label for="provider">Provider</label>
+            <select id="provider">
+                <option value="gemini" selected>Google Gemini (default)</option>
+                <option value="openai">OpenAI</option>
+            </select>
+            <p id="providerHelp" class="help">Google Gemini API. The default model is gemini-2.5-flash.</p>
+
+            <label for="model">Model</label>
+            <input id="model" type="text" value="gemini-2.5-flash" autocomplete="off" spellcheck="false" />
+
+            <label for="apiKey">API key</label>
+            <input id="apiKey" type="password" placeholder="Paste your provider API key" autocomplete="off"
+                spellcheck="false" />
+            <div class="inline-row">
+                <label class="check-label" for="showKey"><input id="showKey" type="checkbox" /> Show key</label>
+                <span id="keyStatus" class="key-status">API key required</span>
+            </div>
+            <p class="security-note"><strong>Security:</strong> the key stays in this task pane session and is not saved
+                by this add-in. Direct API calls can expose a key to a user who can inspect the add-in. For
+                team/production use, route requests through your own authenticated backend.</p>
+        </section>
+
+        <section class="panel">
+            <h2>2. Processing options</h2>
+            <label class="option"><input id="skipDecorative" type="checkbox" checked /> <span><strong>Skip decorative
+                        images</strong><small>Uses image metadata and AI classification. If unsure, AI should keep the
+                        image.</small></span></label>
+            <label class="option"><input id="skipExisting" type="checkbox" checked /> <span><strong>Skip images that
+                        already have alt text</strong><small>Existing descriptions are preserved unless overwrite is
+                        enabled.</small></span></label>
+            <label class="option"><input id="overwrite" type="checkbox" /> <span><strong>Overwrite existing alt
+                        text</strong><small>Use only when you want AI to replace descriptions already
+                        present.</small></span></label>
+            <label class="option"><input id="previewOnly" type="checkbox" /> <span><strong>Preview only — do not change
+                        slides</strong><small>Review generated descriptions in the activity log
+                        first.</small></span></label>
+        </section>
+
+        <section class="actions">
+            <button id="runButton" class="primary">Generate alt text</button>
+            <button id="cancelButton" class="secondary" disabled>Stop</button>
+        </section>
+
+        <section class="panel progress-panel" aria-live="polite">
+            <div class="section-heading">
+                <h2>Activity</h2><span class="live-dot"></span>
+            </div>
+            <progress id="progress" value="0" max="1"></progress>
+            <p id="progressLabel" class="help">Ready to scan your presentation.</p>
+            <div id="status" class="status">Ready. Choose your options, then select Generate alt text.</div>
+            <div id="log" class="log" aria-label="Processing log"></div>
+        </section>
+        <footer>Review AI-generated descriptions before sharing your presentation. Complex diagrams may need human
+            review.</footer>
     </main>
+   
 </body>
 
 </html>

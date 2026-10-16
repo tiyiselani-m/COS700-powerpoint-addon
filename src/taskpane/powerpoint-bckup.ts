@@ -195,8 +195,7 @@ async function generateAltTextWithGemini(
 ): Promise<string> {
 
   if (
-    !GEMINI_API_KEY ||
-    GEMINI_API_KEY === "AQ.Ab8RN6LHIFAEbEwm5tBuLoVowipQIt5PLj7SP3Pon6btMb_qCA"
+    !GEMINI_API_KEY 
   ) {
     throw new Error(
       "Gemini API key has not been configured."

@@ -1,1 +1,1 @@
-import "./powerpoint-bckup";
+import "./powerpoint";
