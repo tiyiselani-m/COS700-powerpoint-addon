@@ -14,7 +14,7 @@
     "strict": true,
     "target": "es6",
     "types": [
-      "mocha",
+      /* "mocha", */
       "node",
       "office-js",
       "office-runtime"
@@ -30,7 +30,7 @@
     "lib",
     "lib-amd"
   ],
-  "ts-node": { 
-    "files": true 
+  "ts-node": {
+    "files": true
   }
 }
