@@ -2,12 +2,12 @@
 
 const GEMINI_MODEL = "gemini-2.5-flash";
 
-const GEMINI_API_KEY = "AQ.Ab8RN6LHIFAEbEwm5tBuLoVowipQIt5PLj7SP3Pon6btMb";
+const GEMINI_API_KEY = "AQ.Ab8RN6LHIFAEbEwm5tBuLoVowipQIt5PLj7SP3Pon6btMb ";
 
 
 
 /**
- * Main function.
+ * Main function. 
  *
  * Goes through:
  * Presentation

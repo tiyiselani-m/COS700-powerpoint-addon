@@ -26,7 +26,7 @@ type RunOptions = {
 };
 
 const DEFAULT_MODELS: Record<Provider, string> = {
-  gemini: "gemini-2.5-flash",
+  gemini: "gemini-4-argon",
   openai: "gpt-4o-mini",
 };
 
@@ -92,9 +92,14 @@ function updateProviderUi(): void {
   if (model && (!model.value || Object.values(DEFAULT_MODELS).includes(model.value))) {
     model.value = DEFAULT_MODELS[provider];
   }
+  if (model) {
+    model.placeholder = provider === "gemini"
+      ? "Gemini model ID (default: gemini-4-argon)"
+      : "OpenAI model ID";
+  }
   const help = byId("providerHelp");
   if (help) help.textContent = provider === "gemini"
-    ? "Google Gemini API. The default model is gemini-2.5-flash."
+    ? "Google Gemini API. Uses gemini-4-argon by default; change the model ID if needed."
     : "OpenAI API. The default model is gpt-4o-mini.";
   updateKeyStatus();
 }

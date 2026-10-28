@@ -29,10 +29,10 @@
                 <option value="gemini" selected>Google Gemini (default)</option>
                 <option value="openai">OpenAI</option>
             </select>
-            <p id="providerHelp" class="help">Google Gemini API. The default model is gemini-2.5-flash.</p>
+            <p id="providerHelp" class="help">Google Gemini API. Uses gemini-4-argon by default; change the model ID if needed.</p>
 
             <label for="model">Model</label>
-            <input id="model" type="text" value="gemini-2.5-flash" autocomplete="off" spellcheck="false" />
+            <input id="model" type="text" placeholder="Enter a Gemini model ID" autocomplete="off" spellcheck="false" />
 
             <label for="apiKey">API key</label>
             <input id="apiKey" type="password" placeholder="Paste your provider API key" autocomplete="off"
