@@ -15,6 +15,7 @@ type ImageDecision = {
   altText: string;
   reason?: string;
 };
+type JsonObject = Record<string, unknown>;
 type RunOptions = {
   provider: Provider;
   apiKey: string;
@@ -275,9 +276,27 @@ async function providerRequest(options: RunOptions, prompt: string, base64Image:
         generationConfig: { temperature: 0.1, maxOutputTokens: 700, responseMimeType: "application/json" },
       }),
     });
-    const payload = await readJsonResponse(response);
-    const text = payload?.candidates?.[0]?.content?.parts?.map((p: { text?: string }) => p.text || "").join("").trim();
-    if (!text) throw new Error("Gemini returned no text. Check the model, key, and API access.");
+    const payload = await readJsonResponse(response, options.provider);
+    const candidates = Array.isArray(payload.candidates) ? payload.candidates : [];
+    const candidate = isJsonObject(candidates[0]) ? candidates[0] : {};
+    const content = isJsonObject(candidate.content) ? candidate.content : {};
+    const parts = Array.isArray(content.parts) ? content.parts : [];
+    const text = parts
+      .filter(isJsonObject)
+      .map((part) => typeof part.text === "string" ? part.text : "")
+      .join("")
+      .trim();
+    if (!text) {
+      const feedback = isJsonObject(payload.promptFeedback) ? payload.promptFeedback : {};
+      const blockReason = typeof feedback.blockReason === "string" ? feedback.blockReason : "";
+      const finishReason = typeof candidate.finishReason === "string" ? candidate.finishReason : "";
+      const reason = blockReason
+        ? `Prompt blocked: ${blockReason}.`
+        : finishReason
+          ? `Generation ended with reason: ${finishReason}.`
+          : "The response contained no text.";
+      throw new Error(`Gemini returned no text. ${reason} Check the prompt, model, and API access.`);
+    }
     return text;
   }
 
@@ -298,32 +317,69 @@ async function providerRequest(options: RunOptions, prompt: string, base64Image:
       }],
     }),
   });
-  const payload = await readJsonResponse(response);
-  const text = payload?.choices?.[0]?.message?.content?.trim();
+  const payload = await readJsonResponse(response, options.provider);
+  const choices = Array.isArray(payload.choices) ? payload.choices : [];
+  const choice = isJsonObject(choices[0]) ? choices[0] : {};
+  const message = isJsonObject(choice.message) ? choice.message : {};
+  const text = typeof message.content === "string" ? message.content.trim() : "";
   if (!text) throw new Error("OpenAI returned no text. Check the model, key, and API access.");
   return text;
 }
 
-async function readJsonResponse(response: Response): Promise<any> {
+async function readJsonResponse(response: Response, provider: Provider): Promise<JsonObject> {
   const body = await response.text();
-  let payload: any;
-  try { payload = body ? JSON.parse(body) : {}; } catch { payload = {}; }
+  let payload: unknown;
+  try {
+    payload = body ? JSON.parse(body) : {};
+  } catch {
+    if (!response.ok) {
+      throw new Error(`${response.status}: ${body.slice(0, 240) || response.statusText}`);
+    }
+    throw new Error(`${provider} returned an invalid JSON response.`);
+  }
+  if (!isJsonObject(payload)) {
+    throw new Error(`${provider} returned an unexpected response format.`);
+  }
   if (!response.ok) {
-    const providerMessage = payload?.error?.message || payload?.message || `HTTP ${response.status}`;
+    const error = isJsonObject(payload.error) ? payload.error : {};
+    const providerMessage = typeof error.message === "string"
+      ? error.message
+      : typeof payload.message === "string"
+        ? payload.message
+        : response.statusText || `HTTP ${response.status}`;
+    const explanation = response.status === 401
+      ? "The API key was rejected. Verify it is valid for this provider and API."
+      : response.status === 403
+        ? "The key or project does not have permission to use this API."
+        : response.status === 404
+          ? "The model was not found or is unavailable to this API key."
+          : response.status === 429
+            ? "The API rate limit or quota was reached."
+            : "";
     // Do not include request headers or API keys in errors/logs.
-    throw new Error(`${response.status}: ${String(providerMessage).slice(0, 240)}`);
+    throw new Error(`${response.status}: ${explanation ? `${explanation} ` : ""}${providerMessage.slice(0, 240)}`);
   }
   return payload;
 }
 
-function extractJson(raw: string): any {
+function isJsonObject(value: unknown): value is JsonObject {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function extractJson(raw: string): JsonObject {
   const cleaned = raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
-  try { return JSON.parse(cleaned); } catch {
+  try {
+    const parsed: unknown = JSON.parse(cleaned);
+    if (isJsonObject(parsed)) return parsed;
+  } catch {
     const start = cleaned.indexOf("{");
     const end = cleaned.lastIndexOf("}");
-    if (start >= 0 && end > start) return JSON.parse(cleaned.slice(start, end + 1));
-    throw new Error("The AI response was not valid JSON. Try again or change the model.");
+    if (start >= 0 && end > start) {
+      const parsed: unknown = JSON.parse(cleaned.slice(start, end + 1));
+      if (isJsonObject(parsed)) return parsed;
+    }
   }
+  throw new Error("The AI response was not a valid JSON object. Try again or change the model.");
 }
 
 function setBusy(busy: boolean): void {
